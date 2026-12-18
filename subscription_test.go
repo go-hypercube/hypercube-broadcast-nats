@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"strings"
 	"sync"
 	"testing"
@@ -61,6 +62,84 @@ func TestNATSSubscriptionBarrier(t *testing.T) {
 	once.Do(func() { close(release) })
 	if _, err := s.Receive(t.Context()); err == nil {
 		t.Fatal("failed change left session usable")
+	}
+}
+
+// pausedMessageConn pauses a read that already obtained an MSG header, before
+// the guard reserves its bytes. Closing the socket cannot finish this CPU phase.
+type pausedMessageConn struct {
+	net.Conn
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (c *pausedMessageConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if strings.Contains(string(p[:n]), "MSG ") {
+		c.once.Do(func() { close(c.entered); <-c.release })
+	}
+	return n, err
+}
+
+func TestNATSCloseJoinsIngressObservation(t *testing.T) {
+	type delivery struct {
+		c            *testkit.Conn
+		subject, sid string
+	}
+	destination := make(chan delivery, 1)
+	srv := testkit.Start(t, nil, false, func(c *testkit.Conn, args []string, _ []byte) bool {
+		if args[0] == "SUB" {
+			destination <- delivery{c, args[1], args[2]}
+		}
+		if args[0] == "PING" {
+			_, err := io.WriteString(c, "PONG\r\n")
+			return err == nil
+		}
+		return true
+	})
+	wrapped := &pausedMessageConn{entered: make(chan struct{}), release: make(chan struct{})}
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(wrapped.release) }) }
+	defer unblock()
+	o := options(srv.Addr)
+	o.ClientOptions.CustomDialer = contextDialerFunc(func(ctx context.Context, network, addr string) (net.Conn, error) {
+		raw, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		wrapped.Conn = raw
+		return wrapped, nil
+	})
+	f := owned(t, o)
+	opened, err := f.Open(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := opened.(*subscription)
+	if err = s.Subscribe(t.Context(), "room:1"); err != nil {
+		t.Fatal(err)
+	}
+	target := <-destination
+	raw, _ := broadcast.EncodeEvent(event(), 65536)
+	if err = testkit.Message(target.c, target.subject, target.sid, raw); err != nil {
+		t.Fatal(err)
+	}
+	<-wrapped.entered
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	closeErr := f.Close(ctx)
+	unblock()
+	if err = f.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(closeErr, context.DeadlineExceeded) {
+		t.Fatal("active ingress read was released before join", closeErr)
+	}
+	s.budget.mu.Lock()
+	defer s.budget.mu.Unlock()
+	if s.budget.count != 0 || s.budget.bytes != 0 {
+		t.Fatal("ingress repopulated a cleared budget", s.budget.count, s.budget.bytes)
 	}
 }
 

@@ -223,6 +223,7 @@ func (s *subscription) cleanup() {
 	s.connection.interrupt()
 	s.changes.Wait()
 	s.connection.client.Close()
+	s.connection.guard.seal()
 	<-s.receiverDone
 	for {
 		select {

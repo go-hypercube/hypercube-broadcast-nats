@@ -33,7 +33,7 @@ func classify(operation string, err error, submitted bool, ctx context.Context) 
 	if errors.Is(err, sdk.ErrMaxPayload) {
 		return safe(operation, broadcast.ErrTooLarge, err)
 	}
-	if errors.Is(err, broadcast.ErrRejected) || errors.Is(err, sdk.ErrPermissionViolation) || errors.Is(err, sdk.ErrAuthorization) {
+	if errors.Is(err, broadcast.ErrRejected) || errors.Is(err, sdk.ErrPermissionViolation) || !submitted && errors.Is(err, sdk.ErrAuthorization) {
 		return safe(operation, broadcast.ErrRejected, err)
 	}
 	if submitted {

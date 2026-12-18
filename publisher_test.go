@@ -226,7 +226,46 @@ func TestNATSCloseRetainsBorrowedCallback(t *testing.T) {
 	if err := f.Close(ctx); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal("callback cleanup falsely complete", err)
 	}
+	if err := f.Publish(t.Context(), event()); !errors.Is(err, broadcast.ErrClosed) {
+		t.Fatal("publication admitted during incomplete close", err)
+	}
+	if _, err := f.Open(t.Context()); !errors.Is(err, broadcast.ErrClosed) {
+		t.Fatal("session admitted during incomplete close", err)
+	}
 	unblock()
+	if err := f.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNATSCloseRetainsUncooperativeDialer(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+	o := options("unused:1")
+	o.ClientOptions.CustomDialer = contextDialerFunc(func(context.Context, string, string) (net.Conn, error) {
+		close(entered)
+		<-release
+		return nil, io.ErrUnexpectedEOF
+	})
+	f := owned(t, o)
+	result := make(chan error, 1)
+	go func() { result <- f.Publish(t.Context(), event()) }()
+	<-entered
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+	if err := f.Close(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("borrowed dialer ownership released", err)
+	}
+	if _, err := f.Open(t.Context()); !errors.Is(err, broadcast.ErrClosed) {
+		t.Fatal(err)
+	}
+	unblock()
+	if err := <-result; err == nil || errors.Is(err, broadcast.ErrSubmissionUncertain) {
+		t.Fatal("failed establishment marked submitted", err)
+	}
 	if err := f.Close(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -275,5 +314,89 @@ func TestNATSPublishCancellationFencesOldBuffer(t *testing.T) {
 	}
 	if pubs.Load() != 2 {
 		t.Fatal("old publication escaped after restoration", pubs.Load())
+	}
+}
+
+func TestNATSConnectionErrorsAfterPUBRemainUncertain(t *testing.T) {
+	for _, failure := range []struct {
+		wire   string
+		native error
+	}{
+		{"Stale Connection", sdk.ErrStaleConnection},
+		{"Maximum Connections Exceeded", sdk.ErrMaxConnectionsExceeded},
+		{"Maximum Account Active Connections Exceeded", sdk.ErrMaxAccountConnectionsExceeded},
+		{"User Authentication Expired", sdk.ErrAuthExpired},
+		{"User Authentication Revoked", sdk.ErrAuthRevoked},
+	} {
+		t.Run(failure.wire, func(t *testing.T) {
+			srv := testkit.Start(t, nil, false, func(c *testkit.Conn, args []string, _ []byte) bool {
+				if args[0] == "PUB" {
+					_, err := fmt.Fprintf(c, "-ERR '%s'\r\n", failure.wire)
+					return err == nil
+				}
+				if args[0] == "PING" {
+					_, err := io.WriteString(c, "PONG\r\n")
+					return err == nil
+				}
+				return true
+			})
+			f := owned(t, options(srv.Addr))
+			err := f.Publish(t.Context(), event())
+			if !errors.Is(err, broadcast.ErrSubmissionUncertain) || !errors.Is(err, failure.native) || errors.Is(err, broadcast.ErrRejected) {
+				t.Fatal("connection failure claimed definite rejection or lost cause", err)
+			}
+		})
+	}
+}
+
+// failPublicationConn drops one whole PUB write with a zero-byte native error.
+// It can accept a later PING, exposing the SDK flusher's buffer-discard behavior.
+type failPublicationConn struct {
+	net.Conn
+	fail      atomic.Bool
+	attempted chan struct{}
+	cause     error
+}
+
+func (c *failPublicationConn) Write(p []byte) (int, error) {
+	if bytes.HasPrefix(p, []byte("PUB ")) && c.fail.CompareAndSwap(true, false) {
+		close(c.attempted)
+		return 0, c.cause
+	}
+	return c.Conn.Write(p)
+}
+
+func TestNATSZeroByteWriteFailureFencesBarrier(t *testing.T) {
+	srv := testkit.Start(t, nil, false, nil)
+	injected := errors.New("injected zero-byte write failure")
+	wrapped := &failPublicationConn{attempted: make(chan struct{}), cause: injected}
+	o := options(srv.Addr)
+	o.ClientOptions.CustomDialer = contextDialerFunc(func(ctx context.Context, network, addr string) (net.Conn, error) {
+		raw, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		wrapped.Conn = raw
+		return wrapped, nil
+	})
+	f := owned(t, o)
+	if err := f.Publish(t.Context(), event()); err != nil {
+		t.Fatal(err)
+	}
+	c := f.publisher
+	wrapped.fail.Store(true)
+	// Separate the native PUB enqueue and flush barrier deliberately. A native
+	// flusher can run in exactly this interval of the public Publish operation.
+	subject, _ := broadcast.ChannelTopic(o.Fanout.Namespace, event().Channel)
+	raw, _ := broadcast.EncodeEvent(event(), 65536)
+	if err := c.client.Publish(subject, raw); err != nil {
+		t.Fatal(err)
+	}
+	<-wrapped.attempted
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	err := c.barrier(ctx, c.nextBarrier())
+	if !errors.Is(err, injected) || !errors.Is(err, broadcast.ErrUnavailable) {
+		t.Fatal("dropped PUB was hidden by later PONG", err)
 	}
 }

@@ -54,9 +54,10 @@ func normalize(o Options) (Options, error) {
 	if n.UserJWT != nil || n.Nkey != "" {
 		auth++
 	}
-	if auth > 1 || n.UserJWT != nil && n.Nkey != "" || n.Nkey != "" && n.SignatureCB == nil {
+	if auth > 1 || n.UserJWT != nil && n.Nkey != "" || (n.Nkey != "" || n.UserJWT != nil) && n.SignatureCB == nil || n.Token != "" && n.TokenHandler != nil || n.UserInfo != nil && (n.User != "" || n.Password != "") {
 		return o, broadcast.ErrInvalidOptions
 	}
+	urlAuth := 0
 	for _, endpoint := range endpoints {
 		u, err := url.Parse(endpoint)
 		if err != nil || u.Hostname() == "" || (u.Scheme != "nats" && u.Scheme != "tls") || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
@@ -65,6 +66,16 @@ func normalize(o Options) (Options, error) {
 		if u.User != nil && auth > 0 {
 			return o, broadcast.ErrInvalidOptions
 		}
+		if u.User != nil {
+			if _, basic := u.User.Password(); basic {
+				urlAuth |= 1
+			} else {
+				urlAuth |= 2
+			}
+		}
+	}
+	if urlAuth == 3 {
+		return o, broadcast.ErrInvalidOptions
 	}
 	n.Servers = slices.Clone(n.Servers)
 	n.WebSocketConnectionHeaders = n.WebSocketConnectionHeaders.Clone()
@@ -81,9 +92,16 @@ func normalize(o Options) (Options, error) {
 			return o, broadcast.ErrInvalidOptions
 		}
 	}
+	if n.Dialer == nil && n.AllowMultipathTCP != nil && n.CustomDialer == nil {
+		n.Dialer = &net.Dialer{}
+	}
 	if n.Dialer != nil {
 		original := n.Dialer
 		copy := &net.Dialer{Timeout: original.Timeout, Deadline: original.Deadline, LocalAddr: original.LocalAddr, FallbackDelay: original.FallbackDelay, KeepAlive: original.KeepAlive, KeepAliveConfig: original.KeepAliveConfig, Control: original.Control, ControlContext: original.ControlContext}
+		copy.SetMultipathTCP(original.MultipathTCP())
+		if n.AllowMultipathTCP != nil && n.CustomDialer == nil {
+			copy.SetMultipathTCP(*n.AllowMultipathTCP)
+		}
 		copy.LocalAddr, err = cloneLocalAddress(original.LocalAddr)
 		if err != nil {
 			return o, err

@@ -17,6 +17,7 @@ import (
 type ingressConn struct {
 	net.Conn                                 // Conn is a verified transport above TLS.
 	readMu   sync.Mutex                      // readMu joins an in-progress observation after cancellation interrupts I/O.
+	sealed   bool                            // sealed permanently prevents callbacks/reservations after joined cleanup.
 	reader   *bufio.Reader                   // reader has a fixed control-line/read-ahead budget.
 	maximum  int                             // maximum bounds the complete serialized event body.
 	pending  []byte                          // pending contains one small validated protocol line.
@@ -38,6 +39,9 @@ func newIngress(c net.Conn, maximum int, reserve func(string, string, int) error
 func (c *ingressConn) Read(p []byte) (n int, err error) {
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
+	if c.sealed {
+		return 0, broadcast.ErrClosed
+	}
 	defer func() {
 		if err != nil && c.invalid != nil {
 			c.invalid(err)
@@ -165,6 +169,10 @@ func (c *ingressConn) Read(p []byte) (n int, err error) {
 //
 //nolint:staticcheck // SA2001: acquiring the read lock is the join, with no state mutation required.
 func (c *ingressConn) joinObservation() { c.readMu.Lock(); c.readMu.Unlock() }
+
+// seal joins the active observation and prevents any subsequent SDK read from
+// reserving bytes or invoking owner callbacks after accounting is released.
+func (c *ingressConn) seal() { c.readMu.Lock(); c.sealed = true; c.pending = nil; c.readMu.Unlock() }
 
 // The guard retains the complete standard transport interface.
 var _ net.Conn = (*ingressConn)(nil)

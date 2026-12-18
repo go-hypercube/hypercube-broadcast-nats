@@ -147,17 +147,35 @@ func (c *connection) rejection() error { c.mu.Lock(); defer c.mu.Unlock(); retur
 // observe latches errors before a following PONG, and bounds native INFO history.
 func (c *connection) observe(line string) {
 	if strings.HasPrefix(line, "-ERR") {
-		var category error
-		lower := strings.ToLower(line)
+		category := broadcast.ErrUnavailable
+		var native error
+		lower := strings.ToLower(strings.Trim(strings.TrimSpace(strings.TrimPrefix(line, "-ERR")), "'\""))
 		switch {
-		case strings.Contains(lower, "permission"):
-			category = sdk.ErrPermissionViolation
-		case strings.Contains(lower, "auth"):
-			category = sdk.ErrAuthorization
-		default:
+		case strings.HasPrefix(lower, sdk.PERMISSIONS_ERR):
 			category = broadcast.ErrRejected
+			native = sdk.ErrPermissionViolation
+		case strings.HasPrefix(lower, sdk.MAX_SUBSCRIPTIONS_ERR):
+			category = broadcast.ErrRejected
+			native = sdk.ErrMaxSubscriptionsExceeded
+		case lower == sdk.STALE_CONNECTION:
+			native = sdk.ErrStaleConnection
+		case lower == sdk.MAX_CONNECTIONS_ERR:
+			native = sdk.ErrMaxConnectionsExceeded
+		case lower == sdk.MAX_ACCOUNT_CONNECTIONS_ERR:
+			native = sdk.ErrMaxAccountConnectionsExceeded
+		case strings.HasPrefix(lower, sdk.AUTHENTICATION_EXPIRED_ERR):
+			native = sdk.ErrAuthExpired
+		case strings.HasPrefix(lower, sdk.AUTHENTICATION_REVOKED_ERR):
+			native = sdk.ErrAuthRevoked
+		case strings.HasPrefix(lower, sdk.ACCOUNT_AUTHENTICATION_EXPIRED_ERR):
+			native = sdk.ErrAccountAuthExpired
+		case strings.HasPrefix(lower, sdk.AUTHORIZATION_ERR):
+			native = sdk.ErrAuthorization
+			if !c.submitted.Load() {
+				category = broadcast.ErrRejected
+			}
 		}
-		c.fail(safe("server rejection", broadcast.ErrRejected, category, errors.New(line)))
+		c.fail(safe("server error", category, native, errors.New(line)))
 		return
 	}
 	if line == "PONG" {
@@ -245,7 +263,14 @@ func (c *connection) write(p []byte) (int, error) {
 	}
 	raw := c.raw
 	c.mu.Unlock()
-	return raw.Write(p)
+	n, err := raw.Write(p)
+	if err == nil && n != len(p) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		c.fail(safe("transport write", broadcast.ErrUnavailable, err))
+	}
+	return n, err
 }
 
 // observedConn routes plaintext SDK writes through the ownership fence.
@@ -489,6 +514,9 @@ func (c *connection) close() {
 		c.interrupt()
 		if c.client != nil {
 			c.client.Close()
+		}
+		if c.guard != nil {
+			c.guard.seal()
 		}
 		c.mu.Lock()
 		c.suppress = true
