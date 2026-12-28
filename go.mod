@@ -3,7 +3,6 @@ module github.com/go-hypercube/hypercube-broadcast-nats
 go 1.27.5
 
 require (
-	github.com/go-hypercube/go-hypercube v0.0.0
 	github.com/go-hypercube/hypercube-broadcast v0.0.0
 	github.com/nats-io/nats.go v1.56.0
 )
