@@ -16,7 +16,7 @@ err = sub.Subscribe(operation, "orders:1")
 
 Always handle errors. Close subscribers before closing the fanout with a finite context. First Close stops admission and interrupts transport I/O; a timeout retains ownership and repeated Close continues joining. No drain is performed. Publication success means server protocol processing, never subscriber receipt or execution.
 
-`OptionsFromConfig` reads explicit `config.Config` values only: shared `BROADCAST_NAMESPACE`, `BROADCAST_FANOUT_TIMEOUT`, `BROADCAST_MAX_EVENT_BYTES`, `BROADCAST_FANOUT_BUFFER_EVENTS`, `BROADCAST_FANOUT_BUFFER_BYTES`; required comma-separated `BROADCAST_NATS_URLS`; optional `_USERNAME`, `_PASSWORD`, `_TOKEN`. Present empty or malformed settings fail. Token and user/password authentication conflict, including URL credentials. Typed JWT/NKey authentication is retained with its required signing callback. Only `nats://` and `tls://` endpoints are accepted. TLS trust uses typed options. Namespaces isolate deployments and do not authorize users.
+Construct typed `Options` with `Fanout.Namespace` and explicit SDK client options. Shared fanout defaults apply; invalid limits, timeouts, and dependencies fail construction. The caller owns injected clients; constructors own clients they create. No environment settings are read.
 
 ## Native SDK ownership
 
