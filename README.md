@@ -53,3 +53,6 @@ Set `BROADCAST_TEST_NATS_URL=nats://127.0.0.1:14222` for real-service conformanc
 Run `go mod tidy`, `make fmt`, `make lint`, `make test`, and `go test -mod=readonly -race -count=1 -timeout=5m ./...` with the endpoint exported. This needs local socket access, without hosted services or production credentials.
 
 Relative module replacements support coordinated sibling development. Publish the foundation first, replace placeholder requirements with released versions and remove local replacements before driver release. No module was published during implementation. F12 supplies the coordinated CI/release gate.
+
+Local CI compatibility: run `make ci-check` before pushing changes. See
+[local CI checks](docs/local-ci.md) for prerequisites, full tests, and logs.
