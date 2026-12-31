@@ -117,7 +117,11 @@ func (f *Fanout) cleanup() {
 
 // Publish submits once and requires an observed PONG after that PUB. Successful
 // flush acknowledges server processing, never subscriber receipt or persistence.
-func (f *Fanout) Publish(parent context.Context, e broadcast.Event) error {
+func (f *Fanout) Publish(parent context.Context, e broadcast.Event) (telemetryResult0 error) {
+	parent, telemetryFinish := broadcast.StartOperation(parent, f.options.
+		Fanout.Instrumentation, "publish", "producer")
+	defer telemetryFinish(&telemetryResult0)
+
 	if err := f.begin(); err != nil {
 		return err
 	}
