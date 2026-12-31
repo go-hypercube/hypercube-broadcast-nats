@@ -49,7 +49,10 @@ type subscription struct {
 
 // Open performs the native INFO/CONNECT/PONG handshake and owns a new independent
 // subscription connection. A short establishment timeout is never retained.
-func (f *Fanout) Open(parent context.Context) (broadcast.Subscription, error) {
+func (f *Fanout) Open(parent context.Context) (telemetryResult0 broadcast.Subscription, telemetryResult1 error) {
+	parent, telemetryFinish := broadcast.StartOperation(parent, f.options.Fanout.Instrumentation, "open", "internal")
+	defer telemetryFinish(&telemetryResult1)
+
 	if err := f.begin(); err != nil {
 		return nil, err
 	}
@@ -248,12 +251,19 @@ drained:
 }
 
 // Subscribe validates before acknowledged exact subscription with no queue group.
-func (s *subscription) Subscribe(ctx context.Context, channels ...string) error {
+func (s *subscription) Subscribe(ctx context.Context, channels ...string) (telemetryResult0 error) {
+	ctx, telemetryFinish := broadcast.StartOperation(ctx, s.fanout.options.Fanout.Instrumentation, "subscribe", "internal")
+
+	defer telemetryFinish(&telemetryResult0)
+
 	return s.change(ctx, true, channels)
 }
 
 // Unsubscribe acknowledges remote removal and physically discards queued data.
-func (s *subscription) Unsubscribe(ctx context.Context, channels ...string) error {
+func (s *subscription) Unsubscribe(ctx context.Context, channels ...string) (telemetryResult0 error) {
+	ctx, telemetryFinish := broadcast.StartOperation(ctx, s.fanout.options.Fanout.Instrumentation, "unsubscribe", "internal")
+	defer telemetryFinish(&telemetryResult0)
+
 	return s.change(ctx, false, channels)
 }
 
@@ -374,7 +384,10 @@ func (s *subscription) change(parent context.Context, add bool, channels []strin
 
 // Receive delivers owned Data while retaining cancellation isolation from the
 // native shared session and prioritizing terminal state over queued messages.
-func (s *subscription) Receive(ctx context.Context) (broadcast.Event, error) {
+func (s *subscription) Receive(ctx context.Context) (telemetryResult0 broadcast.Event, telemetryResult1 error) {
+	ctx, telemetryFinish := broadcast.StartOperation(ctx, s.fanout.options.Fanout.Instrumentation, "receive", "internal")
+	defer telemetryFinish(&telemetryResult1)
+
 	for {
 		if err := s.failure(); err != nil {
 			return broadcast.Event{}, err
